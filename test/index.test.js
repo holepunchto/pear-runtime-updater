@@ -21,10 +21,10 @@ const unhookTestnet = test.hook('create testnet', async () => {
 
 test('should prefetch the latest version on first run', async function (t) {
   const appName = `updater-${host}`
-  const prefix = `/by-arch/${host}/app/${appName}`
+  const payload = `/by-arch/${host}/app/${appName}/bundle.txt`
   const staged = await helper.createTmpFixture(t, {
     '/package.json': JSON.stringify({ version: '1.0.0' }),
-    [`${prefix}/bundle.txt`]: 'first run payload'
+    [payload]: 'first run payload'
   })
 
   const stager = await helper.createStager(t, { testnet })
@@ -47,12 +47,20 @@ test('should prefetch the latest version on first run', async function (t) {
   await updater.ready()
   t.teardown(() => updater.close())
 
+  const length = stager.drive.version
+  const prefetch = updater._prefetchLatest.bind(updater)
+  updater._prefetchLatest = async (...args) => {
+    await stager.drive.put(payload, 'later revision')
+    await helper.waitFor(() => updater.drive.version === stager.drive.version)
+    return prefetch(...args)
+  }
   await helper.createReplicator(t, { bootstrap: stager.bootstrap, updater })
+  await helper.waitFor(() => updater.prefetched)
 
-  await helper.waitFor(async () => {
-    if (updater.drive.core.length < stager.drive.version) return false
-    return await updater.drive.has(prefix)
-  })
+  const selected = updater.drive.checkout(length)
+  t.teardown(() => selected.close())
+  t.ok(await selected.has(payload), 'selected revision was prefetched')
+  t.absent(await updater.drive.has(payload), 'later revision was not prefetched')
 })
 
 test('should prefetch the latest version after partial metadata sync', async function (t) {
