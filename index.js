@@ -113,6 +113,25 @@ module.exports = class PearRuntimeUpdater extends ReadyResource {
     await fsp.rm(this.next, { recursive: true, force: true })
   }
 
+  async _openCheckout(length) {
+    const co = this.drive.checkout(length)
+    if (!this.checkMinVersion) return co
+
+    let accepted = false
+    try {
+      const config = await co.get('/pear.json')
+      const minver = config && JSON.parse(config).updates?.minver
+      if (minver && semver.Version.parse(this.version).compare(semver.Version.parse(minver)) < 0) {
+        this.emit('minver-required', { minver, version: this.version })
+        return null
+      }
+      accepted = true
+      return co
+    } finally {
+      if (!accepted) await co.close()
+    }
+  }
+
   async _update() {
     if (!this.updates || this.closing) return
     if (this.skipUpdate && (await this.skipUpdate())) return
@@ -135,7 +154,7 @@ module.exports = class PearRuntimeUpdater extends ReadyResource {
 
     if (remote && current.compare(remote) === 0 && this.bundled && !this.prefetched) {
       try {
-        await this._prefetchLatest(co)
+        await this._prefetchLatest()
       } catch (err) {
         this.emit('error', err)
       }
@@ -188,28 +207,21 @@ module.exports = class PearRuntimeUpdater extends ReadyResource {
     this.emit('updated')
   }
 
-  async _openCheckout(length) {
+  async _prefetchLatest() {
+    const length = this.drive.core.length
+    if (!length) return
+
     const co = this.drive.checkout(length)
-    if (!this.checkMinVersion) return co
-
-    let accepted = false
-    try {
-      const config = await co.get('/pear.json')
-      const minver = config && JSON.parse(config).updates?.minver
-      if (minver && semver.Version.parse(this.version).compare(semver.Version.parse(minver)) < 0) {
-        this.emit('minver-required', { minver, version: this.version })
-        return null
-      }
-      accepted = true
-      return co
-    } finally {
-      if (!accepted) await co.close()
-    }
-  }
-
-  async _prefetchLatest(co) {
     const prefix = prefixFor(host, this.name)
-    if (!(await co.has(prefix))) await co.download(prefix).done()
+
+    try {
+      if (!(await co.has(prefix))) {
+        await co.download(prefix).done()
+      }
+    } finally {
+      await co.close()
+    }
+
     this.prefetched = true
   }
 

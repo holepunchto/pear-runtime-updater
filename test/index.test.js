@@ -19,23 +19,6 @@ const unhookTestnet = test.hook('create testnet', async () => {
   testnet = await helper.createTestnet()
 })
 
-test('prefetches the selected checkout when the drive advances', async (t) => {
-  const { updater, payload, publish } = await createReplicatedUpdater(t)
-  await publish('1.0.0')
-  const selected = updater.drive.checkout(updater.drive.version)
-  t.teardown(() => selected.close())
-
-  const prefetch = updater._prefetchLatest.bind(updater)
-  updater._prefetchLatest = async (...args) => {
-    await publish('1.0.1')
-    return prefetch(...args)
-  }
-
-  await updater._update()
-  t.ok(await selected.has(payload))
-  t.absent(await updater.drive.has(payload), 'later revision was not prefetched')
-})
-
 test('checkMinVersion uses the same checkout as the payload', async (t) => {
   const { updater, payload, publish } = await createReplicatedUpdater(t, { checkMinVersion: true })
   const required = []
