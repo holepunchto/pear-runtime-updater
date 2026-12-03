@@ -122,10 +122,10 @@ test('should prefetch the latest version after partial metadata sync', async fun
   })
 })
 
-test('should continue updating when prefetch fails', async function (t) {
+test('closes the checkout after a failed prefetch and can retry', async function (t) {
   const staging = await helper.createTmpFixture(t, {
-    '/package.json': JSON.stringify({ version: '1.0.1' }),
-    [`/by-arch/${host}/app/test.txt`]: 'v2'
+    '/package.json': JSON.stringify({ version: '1.0.0' }),
+    [`/by-arch/${host}/app/test.txt`]: 'first run payload'
   })
 
   const stager = await helper.createStager(t, { testnet })
@@ -143,24 +143,42 @@ test('should continue updating when prefetch fails', async function (t) {
     upgrade: stager.link,
     name: 'test.txt',
     store,
-    delay: 0
+    updates: false
   })
   await updater.ready()
   t.teardown(() => updater.close())
 
+  await helper.createReplicator(t, { bootstrap: stager.bootstrap, updater })
+  await helper.waitFor(() => updater.drive.version === stager.drive.version)
+  updater.updates = true
   const prefetchError = new Error('prefetch failed')
-  updater._prefetchLatest = async function () {
-    throw prefetchError
+  const checkout = updater.drive.checkout.bind(updater.drive)
+  let selected
+  updater.drive.checkout = (length) => {
+    selected = checkout(length)
+    selected.download = () => ({ done: () => Promise.reject(prefetchError) })
+    return selected
   }
 
-  updater.on('error', noop)
-  const updated = new Promise((resolve) => updater.once('updated', resolve))
+  let reported
+  updater.once('error', (err) => {
+    t.ok(selected.closed, 'checkout closed before reporting the download error')
+    reported = err
+  })
+  await updater._update()
+  t.is(reported, prefetchError)
+  t.absent(updater.prefetched)
 
-  await helper.createReplicator(t, { bootstrap: stager.bootstrap, updater })
+  updater.once('error', (err) => {
+    throw err
+  })
+  await t.exception(updater._update(), /prefetch failed/)
+  t.ok(selected.closed)
+  t.absent(updater.prefetched)
 
-  await updated
-
-  t.is(updater.updated, true, 'update still completed')
+  updater.drive.checkout = checkout
+  await updater._update()
+  t.ok(updater.prefetched)
 })
 
 test('should not prefetch before updating to a newer version', async function (t) {
@@ -707,5 +725,3 @@ function exists(filename) {
     .then(() => true)
     .catch(() => false)
 }
-
-function noop() {}

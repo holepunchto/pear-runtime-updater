@@ -135,7 +135,10 @@ module.exports = class PearRuntimeUpdater extends ReadyResource {
       try {
         await this._prefetchLatest(co)
       } catch (err) {
+        this.checkout = null
+        await co.close()
         this.emit('error', err)
+        return
       }
     }
 
