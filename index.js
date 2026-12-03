@@ -27,7 +27,7 @@ module.exports = class PearRuntimeUpdater extends ReadyResource {
     this.name = opts.name
     this.bundled = opts.bundled || !!this.app
     this.skipUpdate = opts.skipUpdate || null
-    this.skipCheckout = opts.skipCheckout || null
+    this.checkMinVersion = opts.checkMinVersion === true
 
     const { drive: upgrade } = link.parse(opts.upgrade)
     this.key = hid.decode(upgrade.key)
@@ -190,9 +190,16 @@ module.exports = class PearRuntimeUpdater extends ReadyResource {
 
   async _openCheckout(length) {
     const co = this.drive.checkout(length)
+    if (!this.checkMinVersion) return co
+
     let accepted = false
     try {
-      if (this.skipCheckout && (await this.skipCheckout(co))) return null
+      const config = await co.get('/pear.json')
+      const minver = config && JSON.parse(config).updates?.minver
+      if (minver && semver.Version.parse(this.version).compare(semver.Version.parse(minver)) < 0) {
+        this.emit('minver-required', { minver, version: this.version })
+        return null
+      }
       accepted = true
       return co
     } finally {

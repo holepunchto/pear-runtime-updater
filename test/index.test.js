@@ -19,69 +19,61 @@ const unhookTestnet = test.hook('create testnet', async () => {
   testnet = await helper.createTestnet()
 })
 
-test('only prefetches and stages the checkout approved by skipCheckout', async (t) => {
-  const stager = await helper.createStager(t, { testnet })
-  const payload = `/by-arch/${host}/app/example.txt`
-  async function publish(version, allowed) {
-    const batch = stager.drive.batch()
-    await batch.put('/package.json', JSON.stringify({ version, allowed }))
-    await batch.put(payload, version)
-    await batch.flush()
+test('prefetches the selected checkout when the drive advances', async (t) => {
+  const { updater, payload, publish } = await createReplicatedUpdater(t)
+  await publish('1.0.0')
+  const selected = updater.drive.checkout(updater.drive.version)
+  t.teardown(() => selected.close())
+
+  const prefetch = updater._prefetchLatest.bind(updater)
+  updater._prefetchLatest = async (...args) => {
+    await publish('1.0.1')
+    return prefetch(...args)
   }
-  await publish('1.0.0', true)
-  await stager.seed()
 
-  const dir = await t.tmp()
-  const store = new Corestore(path.join(dir, 'corestore'))
-  t.teardown(() => store.close())
-  const checked = []
-  const updater = new Updater({
-    dir,
-    store,
-    name: 'example.txt',
-    upgrade: stager.link,
-    version: '1.0.0',
-    bundled: true,
-    updates: false,
-    async skipCheckout(checkout) {
-      const { version, allowed } = JSON.parse(await checkout.get('/package.json'))
-      checked.push(version)
-      if (allowed) {
-        await publish('2.0.1', false)
-        await helper.waitFor(() => updater.drive.version === stager.drive.version)
-      }
-      return !allowed
-    }
-  })
-  t.teardown(() => updater.close())
-  await updater.ready()
-  await helper.createReplicator(t, { bootstrap: stager.bootstrap, updater })
-  await helper.waitFor(() => updater.drive.version === stager.drive.version)
-  updater.updates = true
-
-  const current = updater.drive.checkout(updater.drive.version)
   await updater._update()
-  t.ok(await current.has(payload), 'running version was prefetched')
+  t.ok(await selected.has(payload))
   t.absent(await updater.drive.has(payload), 'later revision was not prefetched')
-  await current.close()
+})
 
-  await publish('1.0.1', true)
-  await helper.waitFor(() => updater.drive.version === stager.drive.version)
+test('checkMinVersion uses the same checkout as the payload', async (t) => {
+  const { updater, payload, publish } = await createReplicatedUpdater(t, { checkMinVersion: true })
+  const required = []
+  updater.on('minver-required', (update) => required.push(update))
+
+  await publish('1.0.1', { '/pear.json': '{"updates":{"minver":"1.0.0"}}' })
   await updater._update()
+  t.is(updater.nextVersion, '1.0.1', 'the minimum version is inclusive')
+
+  await publish('1.1.1', { '/pear.json': '{"updates":{"minver":"1.1.0"}}' })
+  const incompatible = updater.drive.checkout(updater.drive.version)
+  t.teardown(() => incompatible.close())
+  const open = updater._openCheckout.bind(updater)
+  updater._openCheckout = async (length) => {
+    updater._openCheckout = open
+    await publish('1.1.2')
+    return open(length)
+  }
+
   await updater._update()
-  t.alike(checked, ['1.0.0', '1.0.1', '2.0.1'])
+  t.alike(required, [{ minver: '1.1.0', version: '1.0.0' }])
   t.is(updater.nextVersion, '1.0.1')
   t.is(await fsp.readFile(path.join(updater.next, payload), 'utf8'), '1.0.1')
-  t.absent(await updater.drive.has(payload), 'rejected payload was never downloaded')
+  t.absent(await incompatible.has(payload), 'incompatible payload was not downloaded')
 
-  let failed
-  updater.skipCheckout = (checkout) => {
-    failed = checkout
-    throw new Error('compatibility check failed')
-  }
-  await t.exception(updater._update(), /compatibility check failed/)
-  t.ok(failed.closed)
-  t.is(updater.nextVersion, '1.0.1')
+  await updater._update()
+  t.is(updater.nextVersion, '1.1.2', 'a checkout without pear.json is eligible')
+
+  await publish('1.1.3', { '/pear.json': '{"updates":{"minver":"invalid"}}' })
+  await t.exception(updater._update(), { code: 'INVALID_VERSION' })
+  t.is(updater.nextVersion, '1.1.2')
+})
+
+test('minimum version checks are opt-in', async (t) => {
+  const { updater, publish } = await createReplicatedUpdater(t)
+  await publish('1.1.1', { '/pear.json': '{"updates":{"minver":"1.1.0"}}' })
+  await updater._update()
+  t.is(updater.nextVersion, '1.1.1')
 })
 
 test('should prefetch the latest version on first run', async function (t) {
@@ -718,6 +710,42 @@ test('should prevent update after close', async (t) => {
   t.absent(updated, 'updater should not update after close')
   t.absent(updating, 'updater should not emit updating after close')
 })
+
+async function createReplicatedUpdater(t, opts = {}) {
+  const stager = await helper.createStager(t, { testnet })
+  const dir = await t.tmp()
+  const store = new Corestore(path.join(dir, 'corestore'))
+  t.teardown(() => store.close())
+  const name = 'example.txt'
+  const payload = `/by-arch/${host}/app/${name}`
+  const updater = new Updater({
+    dir,
+    store,
+    name,
+    upgrade: stager.link,
+    version: '1.0.0',
+    bundled: true,
+    updates: false,
+    ...opts
+  })
+  t.teardown(() => updater.close())
+  await updater.ready()
+  await stager.seed()
+  await helper.createReplicator(t, { bootstrap: stager.bootstrap, updater })
+  updater.updates = true
+
+  async function publish(version, files = {}) {
+    const staged = await helper.createTmpFixture(t, {
+      '/package.json': JSON.stringify({ version }),
+      [payload]: version,
+      ...files
+    })
+    await stager.stage(staged)
+    await helper.waitFor(() => updater.drive.version === stager.drive.version)
+  }
+
+  return { updater, payload, publish }
+}
 
 async function buildWindowsExe(dir, name, version) {
   await fsp.rm(path.join(dir, 'out'), { recursive: true, force: true })
