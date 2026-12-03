@@ -91,6 +91,7 @@ goodbye(async () => {
 - `opts.updates` – (optional) Set to false to opt out of updates.
 - `opts.delay` – (optional) Upper bound (in ms) for the randomized update mirror delay. Defaults to 3_600_000 (60 minutes).
 - `opts.skipUpdate` – (optional) function that runs on drive appends. If the function returns true the current update will not be applied. Can be async.
+- `opts.skipCheckout(checkout)` – (optional) Called with the Hyperdrive checkout used for the manifest, prefetch and payload. Return `true` to skip this revision before downloading its payload. Can be async.
 
 #### `updater.on('update-scheduled')`
 

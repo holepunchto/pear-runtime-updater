@@ -27,6 +27,7 @@ module.exports = class PearRuntimeUpdater extends ReadyResource {
     this.name = opts.name
     this.bundled = opts.bundled || !!this.app
     this.skipUpdate = opts.skipUpdate || null
+    this.skipCheckout = opts.skipCheckout || null
 
     const { drive: upgrade } = link.parse(opts.upgrade)
     this.key = hid.decode(upgrade.key)
@@ -121,7 +122,8 @@ module.exports = class PearRuntimeUpdater extends ReadyResource {
     const length = this.drive.core.length
     const id = length + '.' + this.drive.core.fork
     const next = path.join(this.dir, 'pear-runtime/next', id)
-    const co = this.drive.checkout(length)
+    const co = await this._openCheckout(length)
+    if (!co) return
 
     this.checkout = co
 
@@ -133,7 +135,7 @@ module.exports = class PearRuntimeUpdater extends ReadyResource {
 
     if (remote && current.compare(remote) === 0 && this.bundled && !this.prefetched) {
       try {
-        await this._prefetchLatest()
+        await this._prefetchLatest(co)
       } catch (err) {
         this.emit('error', err)
       }
@@ -186,21 +188,21 @@ module.exports = class PearRuntimeUpdater extends ReadyResource {
     this.emit('updated')
   }
 
-  async _prefetchLatest() {
-    const length = this.drive.core.length
-    if (!length) return
-
+  async _openCheckout(length) {
     const co = this.drive.checkout(length)
-    const prefix = prefixFor(host, this.name)
-
+    let accepted = false
     try {
-      if (!(await co.has(prefix))) {
-        await co.download(prefix).done()
-      }
+      if (this.skipCheckout && (await this.skipCheckout(co))) return null
+      accepted = true
+      return co
     } finally {
-      await co.close()
+      if (!accepted) await co.close()
     }
+  }
 
+  async _prefetchLatest(co) {
+    const prefix = prefixFor(host, this.name)
+    if (!(await co.has(prefix))) await co.download(prefix).done()
     this.prefetched = true
   }
 

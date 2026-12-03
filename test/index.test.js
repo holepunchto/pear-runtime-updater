@@ -19,6 +19,71 @@ const unhookTestnet = test.hook('create testnet', async () => {
   testnet = await helper.createTestnet()
 })
 
+test('only prefetches and stages the checkout approved by skipCheckout', async (t) => {
+  const stager = await helper.createStager(t, { testnet })
+  const payload = `/by-arch/${host}/app/example.txt`
+  async function publish(version, allowed) {
+    const batch = stager.drive.batch()
+    await batch.put('/package.json', JSON.stringify({ version, allowed }))
+    await batch.put(payload, version)
+    await batch.flush()
+  }
+  await publish('1.0.0', true)
+  await stager.seed()
+
+  const dir = await t.tmp()
+  const store = new Corestore(path.join(dir, 'corestore'))
+  t.teardown(() => store.close())
+  const checked = []
+  const updater = new Updater({
+    dir,
+    store,
+    name: 'example.txt',
+    upgrade: stager.link,
+    version: '1.0.0',
+    bundled: true,
+    updates: false,
+    async skipCheckout(checkout) {
+      const { version, allowed } = JSON.parse(await checkout.get('/package.json'))
+      checked.push(version)
+      if (allowed) {
+        await publish('2.0.1', false)
+        await helper.waitFor(() => updater.drive.version === stager.drive.version)
+      }
+      return !allowed
+    }
+  })
+  t.teardown(() => updater.close())
+  await updater.ready()
+  await helper.createReplicator(t, { bootstrap: stager.bootstrap, updater })
+  await helper.waitFor(() => updater.drive.version === stager.drive.version)
+  updater.updates = true
+
+  const current = updater.drive.checkout(updater.drive.version)
+  await updater._update()
+  t.ok(await current.has(payload), 'running version was prefetched')
+  t.absent(await updater.drive.has(payload), 'later revision was not prefetched')
+  await current.close()
+
+  await publish('1.0.1', true)
+  await helper.waitFor(() => updater.drive.version === stager.drive.version)
+  await updater._update()
+  await updater._update()
+  t.alike(checked, ['1.0.0', '1.0.1', '2.0.1'])
+  t.is(updater.nextVersion, '1.0.1')
+  t.is(await fsp.readFile(path.join(updater.next, payload), 'utf8'), '1.0.1')
+  t.absent(await updater.drive.has(payload), 'rejected payload was never downloaded')
+
+  let failed
+  updater.skipCheckout = (checkout) => {
+    failed = checkout
+    throw new Error('compatibility check failed')
+  }
+  await t.exception(updater._update(), /compatibility check failed/)
+  t.ok(failed.closed)
+  t.is(updater.nextVersion, '1.0.1')
+})
+
 test('should prefetch the latest version on first run', async function (t) {
   const appName = `updater-${host}`
   const prefix = `/by-arch/${host}/app/${appName}`
