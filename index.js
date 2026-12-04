@@ -27,7 +27,7 @@ module.exports = class PearRuntimeUpdater extends ReadyResource {
     this.name = opts.name
     this.bundled = opts.bundled || !!this.app
     this.skipUpdate = opts.skipUpdate || null
-    this.checkMinVersion = opts.checkMinVersion === true
+    this.checkMinVersion = opts.checkMinVersion !== false
 
     const { drive: upgrade } = link.parse(opts.upgrade)
     this.key = hid.decode(upgrade.key)

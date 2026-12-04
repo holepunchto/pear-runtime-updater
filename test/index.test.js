@@ -52,8 +52,8 @@ test('checkMinVersion uses the same checkout as the payload', async (t) => {
   t.is(updater.nextVersion, '1.1.3', 'an unparseable minver is treated as no minver')
 })
 
-test('minimum version checks are opt-in', async (t) => {
-  const { updater, publish } = await createReplicatedUpdater(t)
+test('minimum version checks can be opted out of', async (t) => {
+  const { updater, publish } = await createReplicatedUpdater(t, { checkMinVersion: false })
   await publish('1.1.1', { '/pear.json': '{"updates":{"minver":"1.1.0"}}' })
   await updater._update()
   t.is(updater.nextVersion, '1.1.1')
