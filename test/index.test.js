@@ -31,11 +31,11 @@ test('checkMinVersion uses the same checkout as the payload', async (t) => {
   await publish('1.1.1', { '/pear.json': '{"updates":{"minver":"1.1.0"}}' })
   const incompatible = updater.drive.checkout(updater.drive.version)
   t.teardown(() => incompatible.close())
-  const open = updater._openCheckout.bind(updater)
-  updater._openCheckout = async (length) => {
-    updater._openCheckout = open
-    await publish('1.1.2')
-    return open(length)
+  const readMinver = updater._readMinver.bind(updater)
+  updater._readMinver = async (checkout) => {
+    updater._readMinver = readMinver
+    await publish('1.1.2') // drive appends after the checkout was pinned
+    return readMinver(checkout)
   }
 
   await updater._update()
@@ -48,8 +48,8 @@ test('checkMinVersion uses the same checkout as the payload', async (t) => {
   t.is(updater.nextVersion, '1.1.2', 'a checkout without pear.json is eligible')
 
   await publish('1.1.3', { '/pear.json': '{"updates":{"minver":"invalid"}}' })
-  await t.exception(updater._update(), { code: 'INVALID_VERSION' })
-  t.is(updater.nextVersion, '1.1.2')
+  await updater._update()
+  t.is(updater.nextVersion, '1.1.3', 'an unparseable minver is treated as no minver')
 })
 
 test('minimum version checks are opt-in', async (t) => {

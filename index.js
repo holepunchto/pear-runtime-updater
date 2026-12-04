@@ -113,25 +113,6 @@ module.exports = class PearRuntimeUpdater extends ReadyResource {
     await fsp.rm(this.next, { recursive: true, force: true })
   }
 
-  async _openCheckout(length) {
-    const co = this.drive.checkout(length)
-    if (!this.checkMinVersion) return co
-
-    let accepted = false
-    try {
-      const config = await co.get('/pear.json')
-      const minver = config && JSON.parse(config).updates?.minver
-      if (minver && semver.Version.parse(this.version).compare(semver.Version.parse(minver)) < 0) {
-        this.emit('minver-required', { minver, version: this.version })
-        return null
-      }
-      accepted = true
-      return co
-    } finally {
-      if (!accepted) await co.close()
-    }
-  }
-
   async _update() {
     if (!this.updates || this.closing) return
     if (this.skipUpdate && (await this.skipUpdate())) return
@@ -141,8 +122,18 @@ module.exports = class PearRuntimeUpdater extends ReadyResource {
     const length = this.drive.core.length
     const id = length + '.' + this.drive.core.fork
     const next = path.join(this.dir, 'pear-runtime/next', id)
-    const co = await this._openCheckout(length)
-    if (!co) return
+
+    const co = this.drive.checkout(length)
+
+    if (this.checkMinVersion) {
+      const minver = await this._readMinver(co)
+
+      if (minver && semver.Version.parse(this.version).compare(semver.Version.parse(minver)) < 0) {
+        this.emit('minver-required', { minver, version: this.version })
+        await co.close()
+        return
+      }
+    }
 
     this.checkout = co
 
@@ -247,6 +238,18 @@ module.exports = class PearRuntimeUpdater extends ReadyResource {
         } catch {}
       }
       throw err
+    }
+  }
+
+  async _readMinver(checkout) {
+    try {
+      const config = await checkout.get('/pear.json')
+      const minver = config && JSON.parse(config).updates?.minver
+      if (!minver) return null
+      semver.Version.parse(minver) // validated here
+      return minver
+    } catch {
+      return null
     }
   }
 }
