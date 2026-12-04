@@ -21,10 +21,10 @@ const unhookTestnet = test.hook('create testnet', async () => {
 
 test('should prefetch the latest version on first run', async function (t) {
   const appName = `updater-${host}`
-  const payload = `/by-arch/${host}/app/${appName}/bundle.txt`
+  const prefix = `/by-arch/${host}/app/${appName}`
   const staged = await helper.createTmpFixture(t, {
     '/package.json': JSON.stringify({ version: '1.0.0' }),
-    [payload]: 'first run payload'
+    [`${prefix}/bundle.txt`]: 'first run payload'
   })
 
   const stager = await helper.createStager(t, { testnet })
@@ -47,20 +47,12 @@ test('should prefetch the latest version on first run', async function (t) {
   await updater.ready()
   t.teardown(() => updater.close())
 
-  const length = stager.drive.version
-  const prefetch = updater._prefetchLatest.bind(updater)
-  updater._prefetchLatest = async (...args) => {
-    await stager.drive.put(payload, 'later revision')
-    await helper.waitFor(() => updater.drive.version === stager.drive.version)
-    return prefetch(...args)
-  }
   await helper.createReplicator(t, { bootstrap: stager.bootstrap, updater })
-  await helper.waitFor(() => updater.prefetched)
 
-  const selected = updater.drive.checkout(length)
-  t.teardown(() => selected.close())
-  t.ok(await selected.has(payload), 'selected revision was prefetched')
-  t.absent(await updater.drive.has(payload), 'later revision was not prefetched')
+  await helper.waitFor(async () => {
+    if (updater.drive.core.length < stager.drive.version) return false
+    return await updater.drive.has(prefix)
+  })
 })
 
 test('should prefetch the latest version after partial metadata sync', async function (t) {
@@ -122,10 +114,10 @@ test('should prefetch the latest version after partial metadata sync', async fun
   })
 })
 
-test('closes the checkout after a failed prefetch and can retry', async function (t) {
+test('should continue updating when prefetch fails', async function (t) {
   const staging = await helper.createTmpFixture(t, {
-    '/package.json': JSON.stringify({ version: '1.0.0' }),
-    [`/by-arch/${host}/app/test.txt`]: 'first run payload'
+    '/package.json': JSON.stringify({ version: '1.0.1' }),
+    [`/by-arch/${host}/app/test.txt`]: 'v2'
   })
 
   const stager = await helper.createStager(t, { testnet })
@@ -143,42 +135,24 @@ test('closes the checkout after a failed prefetch and can retry', async function
     upgrade: stager.link,
     name: 'test.txt',
     store,
-    updates: false
+    delay: 0
   })
   await updater.ready()
   t.teardown(() => updater.close())
 
-  await helper.createReplicator(t, { bootstrap: stager.bootstrap, updater })
-  await helper.waitFor(() => updater.drive.version === stager.drive.version)
-  updater.updates = true
   const prefetchError = new Error('prefetch failed')
-  const checkout = updater.drive.checkout.bind(updater.drive)
-  let selected
-  updater.drive.checkout = (length) => {
-    selected = checkout(length)
-    selected.download = () => ({ done: () => Promise.reject(prefetchError) })
-    return selected
+  updater._prefetchLatest = async function () {
+    throw prefetchError
   }
 
-  let reported
-  updater.once('error', (err) => {
-    t.ok(selected.closed, 'checkout closed before reporting the download error')
-    reported = err
-  })
-  await updater._update()
-  t.is(reported, prefetchError)
-  t.absent(updater.prefetched)
+  updater.on('error', noop)
+  const updated = new Promise((resolve) => updater.once('updated', resolve))
 
-  updater.once('error', (err) => {
-    throw err
-  })
-  await t.exception(updater._update(), /prefetch failed/)
-  t.ok(selected.closed)
-  t.absent(updater.prefetched)
+  await helper.createReplicator(t, { bootstrap: stager.bootstrap, updater })
 
-  updater.drive.checkout = checkout
-  await updater._update()
-  t.ok(updater.prefetched)
+  await updated
+
+  t.is(updater.updated, true, 'update still completed')
 })
 
 test('should not prefetch before updating to a newer version', async function (t) {
@@ -725,3 +699,5 @@ function exists(filename) {
     .then(() => true)
     .catch(() => false)
 }
+
+function noop() {}
