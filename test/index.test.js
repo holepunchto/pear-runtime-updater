@@ -19,6 +19,46 @@ const unhookTestnet = test.hook('create testnet', async () => {
   testnet = await helper.createTestnet()
 })
 
+test('checkMinVersion uses the same checkout as the payload', async (t) => {
+  const { updater, payload, publish } = await createReplicatedUpdater(t, { checkMinVersion: true })
+  const required = []
+  updater.on('minver-required', (update) => required.push(update))
+
+  await publish('1.0.1', { '/pear.json': '{"updates":{"minver":"1.0.0"}}' })
+  await updater._update()
+  t.is(updater.nextVersion, '1.0.1', 'the minimum version is inclusive')
+
+  await publish('1.1.1', { '/pear.json': '{"updates":{"minver":"1.1.0"}}' })
+  const incompatible = updater.drive.checkout(updater.drive.version)
+  t.teardown(() => incompatible.close())
+  const readMinver = updater._readMinver.bind(updater)
+  updater._readMinver = async (checkout) => {
+    updater._readMinver = readMinver
+    await publish('1.1.2') // drive appends after the checkout was pinned
+    return readMinver(checkout)
+  }
+
+  await updater._update()
+  t.alike(required, [{ minver: '1.1.0', version: '1.0.0' }])
+  t.is(updater.nextVersion, '1.0.1')
+  t.is(await fsp.readFile(path.join(updater.next, payload), 'utf8'), '1.0.1')
+  t.absent(await incompatible.has(payload), 'incompatible payload was not downloaded')
+
+  await updater._update()
+  t.is(updater.nextVersion, '1.1.2', 'a checkout without pear.json is eligible')
+
+  await publish('1.1.3', { '/pear.json': '{"updates":{"minver":"invalid"}}' })
+  await updater._update()
+  t.is(updater.nextVersion, '1.1.3', 'an unparseable minver is treated as no minver')
+})
+
+test('minimum version checks can be opted out of', async (t) => {
+  const { updater, publish } = await createReplicatedUpdater(t, { checkMinVersion: false })
+  await publish('1.1.1', { '/pear.json': '{"updates":{"minver":"1.1.0"}}' })
+  await updater._update()
+  t.is(updater.nextVersion, '1.1.1')
+})
+
 test('should prefetch the latest version on first run', async function (t) {
   const appName = `updater-${host}`
   const prefix = `/by-arch/${host}/app/${appName}`
@@ -653,6 +693,42 @@ test('should prevent update after close', async (t) => {
   t.absent(updated, 'updater should not update after close')
   t.absent(updating, 'updater should not emit updating after close')
 })
+
+async function createReplicatedUpdater(t, opts = {}) {
+  const stager = await helper.createStager(t, { testnet })
+  const dir = await t.tmp()
+  const store = new Corestore(path.join(dir, 'corestore'))
+  t.teardown(() => store.close())
+  const name = 'example.txt'
+  const payload = `/by-arch/${host}/app/${name}`
+  const updater = new Updater({
+    dir,
+    store,
+    name,
+    upgrade: stager.link,
+    version: '1.0.0',
+    bundled: true,
+    updates: false,
+    ...opts
+  })
+  t.teardown(() => updater.close())
+  await updater.ready()
+  await stager.seed()
+  await helper.createReplicator(t, { bootstrap: stager.bootstrap, updater })
+  updater.updates = true
+
+  async function publish(version, files = {}) {
+    const staged = await helper.createTmpFixture(t, {
+      '/package.json': JSON.stringify({ version }),
+      [payload]: version,
+      ...files
+    })
+    await stager.stage(staged)
+    await helper.waitFor(() => updater.drive.version === stager.drive.version)
+  }
+
+  return { updater, payload, publish }
+}
 
 async function buildWindowsExe(dir, name, version) {
   await fsp.rm(path.join(dir, 'out'), { recursive: true, force: true })

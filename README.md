@@ -91,6 +91,11 @@ goodbye(async () => {
 - `opts.updates` – (optional) Set to false to opt out of updates.
 - `opts.delay` – (optional) Upper bound (in ms) for the randomized update mirror delay. Defaults to 3_600_000 (60 minutes).
 - `opts.skipUpdate` – (optional) function that runs on drive appends. If the function returns true the current update will not be applied. Can be async.
+- `opts.checkMinVersion` – (optional, defaults to `true`) Set to false to opt out. Check `updates.minver` in the selected checkout's `pear.json` before fetching its payload. If `opts.version` is below that minimum, the updater skips the revision and emits `minver-required`. A missing minimum allows the update.
+
+#### `updater.on('minver-required', ({ minver, version }) => {})`
+
+`minver` is the minimum app version required by the checkout. `version` is the current app version supplied to the updater.
 
 #### `updater.on('update-scheduled')`
 
