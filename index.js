@@ -145,9 +145,12 @@ module.exports = class PearRuntimeUpdater extends ReadyResource {
 
     if (remote && current.compare(remote) === 0 && this.bundled && !this.prefetched) {
       try {
-        await this._prefetchLatest()
+        await this._prefetchLatest(co)
       } catch (err) {
+        this.checkout = null
+        await co.close()
         this.emit('error', err)
+        return
       }
     }
 
@@ -198,21 +201,9 @@ module.exports = class PearRuntimeUpdater extends ReadyResource {
     this.emit('updated')
   }
 
-  async _prefetchLatest() {
-    const length = this.drive.core.length
-    if (!length) return
-
-    const co = this.drive.checkout(length)
+  async _prefetchLatest(co) {
     const prefix = prefixFor(host, this.name)
-
-    try {
-      if (!(await co.has(prefix))) {
-        await co.download(prefix).done()
-      }
-    } finally {
-      await co.close()
-    }
-
+    if (!(await co.has(prefix))) await co.download(prefix).done()
     this.prefetched = true
   }
 
