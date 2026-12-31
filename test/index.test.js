@@ -303,6 +303,25 @@ test('should detect update when remote version is newer', async function (t) {
   }
 })
 
+test('a failed swap can be retried', { skip: isWindows }, async (t) => {
+  const app = path.join(await t.tmp(), 'example.txt')
+  const { updater, publish } = await createReplicatedUpdater(t, { app })
+  await publish('1.0.1')
+  await updater._update()
+
+  await t.exception(updater.applyUpdate())
+  await fsp.writeFile(app, '1.0.0')
+  const staged = updater.next
+  const newer = await t.tmp()
+  const applying = updater.applyUpdate()
+  updater.next = newer
+  await applying
+
+  t.is(await fsp.readFile(app, 'utf8'), '1.0.1')
+  t.absent(await exists(staged))
+  t.ok(await exists(newer))
+})
+
 test('should apply update for Windows exe build', { skip: !isWindows }, async function (t) {
   t.timeout(120_000)
 

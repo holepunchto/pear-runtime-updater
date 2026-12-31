@@ -96,7 +96,17 @@ module.exports = class PearRuntimeUpdater extends ReadyResource {
     if (!this.updated || this.applied || !this.bundled) return
     this.applied = true
 
-    const nextApp = path.join(this.next, 'by-arch', host, 'app', this.name)
+    const next = this.next
+    try {
+      await this._install(path.join(next, 'by-arch', host, 'app', this.name))
+    } catch (err) {
+      this.applied = false
+      throw err
+    }
+    await fsp.rm(next, { recursive: true, force: true })
+  }
+
+  async _install(nextApp) {
     if (isWindows) {
       if (this.name.endsWith('.exe')) {
         await this._applyWindowsExecutableUpdate(nextApp)
@@ -110,7 +120,6 @@ module.exports = class PearRuntimeUpdater extends ReadyResource {
     } else {
       await fsx.swap(nextApp, this.app)
     }
-    await fsp.rm(this.next, { recursive: true, force: true })
   }
 
   async _update() {

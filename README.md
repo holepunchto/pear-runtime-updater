@@ -140,7 +140,7 @@ After `updated`, the path to the staged update (e.g. for use with `applyUpdate()
 
 #### `await updater.applyUpdate()`
 
-Apply the update by swapping the current app with the received build through atomic swap. Only valid after `updated`, when `opts.bundled` is true.
+Apply the update by swapping the current app with the received build through atomic swap. Only valid after `updated`, when `opts.bundled` is true. If installation fails, the call rejects and you can retry it. A cleanup error after a successful swap leaves the new build installed.
 
 #### `await updater.close()`
 
