@@ -52,6 +52,24 @@ test('checkMinVersion uses the same checkout as the payload', async (t) => {
   t.is(updater.nextVersion, '1.1.3', 'an unparseable minver is treated as no minver')
 })
 
+test('a failed pear.json read stops the update and closes the checkout', async (t) => {
+  const { updater, publish } = await createReplicatedUpdater(t)
+  await publish('1.1.1', { '/pear.json': '{"updates":{"minver":"1.1.0"}}' })
+
+  const checkout = updater.drive.checkout(updater.drive.version)
+  const get = checkout.get.bind(checkout)
+  const failure = new Error('read failed')
+  checkout.get = (file) => (file === '/pear.json' ? Promise.reject(failure) : get(file))
+  updater.drive.checkout = () => checkout
+
+  const errors = []
+  updater.on('error', (err) => errors.push(err))
+  await updater._debouncedUpdate()
+  t.alike(errors, [failure])
+  t.ok(checkout.closed)
+  t.absent(updater.updated)
+})
+
 test('minimum version checks can be opted out of', async (t) => {
   const { updater, publish } = await createReplicatedUpdater(t, { checkMinVersion: false })
   await publish('1.1.1', { '/pear.json': '{"updates":{"minver":"1.1.0"}}' })

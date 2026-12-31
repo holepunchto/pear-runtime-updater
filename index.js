@@ -126,7 +126,13 @@ module.exports = class PearRuntimeUpdater extends ReadyResource {
     const co = this.drive.checkout(length)
 
     if (this.checkMinVersion) {
-      const minver = await this._readMinver(co)
+      let minver
+      try {
+        minver = await this._readMinver(co)
+      } catch (err) {
+        await co.close()
+        throw err
+      }
 
       if (minver && semver.Version.parse(this.version).compare(semver.Version.parse(minver)) < 0) {
         this.emit('minver-required', { minver, version: this.version })
@@ -233,8 +239,8 @@ module.exports = class PearRuntimeUpdater extends ReadyResource {
   }
 
   async _readMinver(checkout) {
+    const config = await checkout.get('/pear.json')
     try {
-      const config = await checkout.get('/pear.json')
       const minver = config && JSON.parse(config).updates?.minver
       if (!minver) return null
       semver.Version.parse(minver) // validated here
